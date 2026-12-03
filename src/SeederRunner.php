@@ -29,11 +29,41 @@ use Throwable;
  */
 final class SeederRunner
 {
+    /**
+     * Finding LK-B03: seeders that need a dependency (the canonical case:
+     * InitialUsersSeeder hashing a bootstrap admin password with
+     * Argon2idPasswordHasher) could not receive one — the runner hardcoded
+     * `new $class()`, so the seeder built its own hasher inside seed(),
+     * breaking the explicit-binding philosophy exactly where dependencies
+     * are MOST needed (and making seeders unmockable). Optional factory
+     * map, same array-callable shape as ServiceFactories:
+     *
+     *   new SeederRunner($pdo, $driver, factories: [
+     *       InitialUsersSeeder::class => [AdminFactories::class, 'initialUsersSeeder'],
+     *   ]);
+     *
+     * Non-breaking: without factories, `new $class()` stays the default.
+     *
+     * @param array<class-string, callable> $factories
+     */
     public function __construct(
         private readonly PDO $pdo,
         private readonly string $driver,
+        private readonly array $factories = [],
     ) {
         $this->ensureSeedersTable();
+    }
+
+    // Plain object return: the manifest-not-a-Seeder case must surface as the
+    // loud RuntimeException in runOne()'s instanceof check (LK-B03 keeps that
+    // contract — a TypeError from a return type would change the message).
+    private function instantiate(string $seederClass): object
+    {
+        if (isset($this->factories[$seederClass])) {
+            return ($this->factories[$seederClass])();
+        }
+
+        return new $seederClass();
     }
 
     /**
@@ -129,7 +159,7 @@ final class SeederRunner
             throw new \RuntimeException("Seeder class $seederClass does not exist.");
         }
 
-        $seeder = new $seederClass();
+        $seeder = $this->instantiate($seederClass);
 
         if (!$seeder instanceof Seeder) {
             throw new \RuntimeException(

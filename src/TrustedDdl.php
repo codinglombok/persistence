@@ -34,6 +34,9 @@ final class TrustedDdl
 {
     /**
      * Statements that cannot take bound values in any supported driver.
+     * GRANT/REVOKE are privilege DDL — finding LK-B04: append-only hardening
+     * (`REVOKE UPDATE, DELETE ON audit_log FROM PUBLIC`) belongs IN the
+     * migration that created the table, not in a separate deploy script.
      */
     private const DDL_VERBS = [
         'CREATE',
@@ -42,6 +45,8 @@ final class TrustedDdl
         'TRUNCATE',
         'RENAME',
         'COMMENT',
+        'GRANT',
+        'REVOKE',
     ];
 
     private function __construct()

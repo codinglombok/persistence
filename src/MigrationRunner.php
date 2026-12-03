@@ -15,12 +15,40 @@ use Throwable;
  */
 final class MigrationRunner
 {
+    /**
+     * Finding LK-B03: migrations that need a dependency (a hasher for a
+     * bootstrap admin migration, a logger, a clock) could not get one — the
+     * runner hardcoded `new $class()`, breaking the framework's own
+     * explicit-binding philosophy for the two tools MOST likely to need
+     * dependencies. The manifest now accepts an optional factory map,
+     * class-string => array-callable, consistent with the ServiceFactories
+     * pattern:
+     *
+     *   new MigrationRunner($pdo, $schema, $driver, factories: [
+     *       SeedAdminUsers::class => [AdminFactories::class, 'seedAdminUsers'],
+     *   ]);
+     *
+     * Non-breaking: without factories, `new $class()` stays the default.
+     *
+     * @param array<class-string, callable> $factories
+     */
     public function __construct(
         private readonly PDO $pdo,
         private readonly SchemaBuilder $schema,
         private readonly string $driver,
+        private readonly array $factories = [],
     ) {
         $this->ensureMigrationsTable();
+    }
+
+    private function instantiate(string $migrationClass): Migration
+    {
+        if (isset($this->factories[$migrationClass])) {
+            return ($this->factories[$migrationClass])();
+        }
+
+        /** @var Migration */
+        return new $migrationClass();
     }
 
     /**
@@ -38,7 +66,7 @@ final class MigrationRunner
             }
 
             /** @var Migration $migration */
-            $migration = new $migrationClass();
+            $migration = $this->instantiate($migrationClass);
             $transactional = $migration->runsInTransaction($this->schema);
 
             if ($transactional) {
@@ -103,7 +131,7 @@ final class MigrationRunner
             }
 
             /** @var Migration $migration */
-            $migration = new $migrationClass();
+            $migration = $this->instantiate($migrationClass);
             $transactional = $migration->runsInTransaction($this->schema);
 
             if ($transactional) {

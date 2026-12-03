@@ -44,6 +44,41 @@ final class SchemaBuilder
     }
 
     /**
+     * Run a TRUSTED, driver-specific DDL statement from a migration
+     * (finding LK-B04). This is the sanctioned escape hatch for the DDL a
+     * vocabulary can never cover: `REVOKE ... ON ... FROM PUBLIC` (append-only
+     * hardening), `CREATE TRIGGER`, `CREATE VIEW`, `CREATE POLICY`,
+     * `EXCLUDE USING gist`, partial indexes.
+     *
+     * The gate is the same as every other statement here: the SQL goes
+     * through {@see TrustedDdl::mark()} (DDL verbs only — a value-carrying
+     * statement cannot be laundered through it) and the caller is migration
+     * code, which is trusted by definition. The RULE stays what it has
+     * always been: NOTHING user-supplied is ever concatenated into this
+     * string — identifiers are quoted by hand with quoteColumn(), values
+     * never appear at all.
+     *
+     * Before this method existed, an append-only REVOKE had to live in a
+     * separate deploy-time CLI — spreading one schema decision across two
+     * places, exactly the "authored but enforced by nobody" shape the
+     * audited path exists to prevent.
+     */
+    public function execTrustedDdl(string $sql): void
+    {
+        $this->pdo->exec(TrustedDdl::mark($sql));
+    }
+
+    /**
+     * Driver-aware column-type vocabulary (finding LK-D07) — a thin layer
+     * on top of the driver this class already carries: pk(), timestampTz(),
+     * blob(), bool(), json(), text(). See {@see SchemaTypes}.
+     */
+    public function types(): SchemaTypes
+    {
+        return new SchemaTypes(strtolower($this->driver));
+    }
+
+    /**
      * Driver-aware quoting for identifiers inside HAND-WRITTEN constraint
      * fragments. `key` is a reserved word on MySQL and `UNIQUE (sppg_id, "key")`
      * fails to parse there no matter how SchemaBuilder quotes the rest —
