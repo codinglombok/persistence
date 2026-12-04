@@ -80,7 +80,7 @@ final class SchemaBuilder
 
     /**
      * Driver-aware quoting for identifiers inside HAND-WRITTEN constraint
-     * fragments. `key` is a reserved word on MySQL and `UNIQUE (sppg_id, "key")`
+     * fragments. `key` is a reserved word on MySQL and `UNIQUE (outlet_id, "key")`
      * fails to parse there no matter how SchemaBuilder quotes the rest —
      * the migration itself has to quote the column, driver-aware:
      *
