@@ -69,6 +69,47 @@ final class SchemaBuilder
     }
 
     /**
+     * Run a TRUSTED, placeholder-bound DML statement from a migration
+     * (finding LK-D12) — the data-migration sibling of {@see execTrustedDdl}.
+     *
+     * Before this existed, the standard enterprise data migration had no
+     * sanctioned path: `execTrustedDdl()` correctly REJECTED
+     * `INSERT INTO new SELECT …` (a value-carrying statement must not be
+     * laundered through a DDL-only hatch), `SchemaBuilder` did not expose
+     * its PDO, and `MigrateCommand` did not pass a factories map (finding
+     * LK-B03) — so a rebuild-table backfill (`CREATE new` → backfill →
+     * `DROP old` → `RENAME`, the SQLite path for ALTER COLUMN) simply
+     * could not be expressed in the framework. ERP Fase 5 had to go
+     * pure-DDL-with-triggers because its need happened to be expressible
+     * that way; a plain backfill would not have been.
+     *
+     * The RULES, mirroring the DDL hatch:
+     *
+     *  1. Every dynamic value is a bound placeholder — `:name` or `?` —
+     *     via $bindings. Zero string interpolation, so the call site
+     *     passes audit:sql / NoRawSqlValuesRule WITHOUT needing a marker:
+     *     binding IS the safe path here, not an exception to the audit.
+     *  2. Nothing user-supplied enters $sql or $bindings — migration code
+     *     is trusted the same way migration DDL is trusted. This hatch
+     *     widens what migrations may RUN, not who may run them.
+     *  3. Static literals in the SQL itself (e.g. `WHERE direction = 'IN'`)
+     *     are fine — they are part of the migration's reviewed code, not
+     *     runtime data.
+     *
+     * Returns the affected row count, so a backfill migration can assert
+     * its own progress (`if ($n !== $expected) throw …`).
+     *
+     * @param array<string|int, mixed> $bindings
+     */
+    public function statement(string $sql, array $bindings = []): int
+    {
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($bindings);
+
+        return $stmt->rowCount();
+    }
+
+    /**
      * Driver-aware column-type vocabulary (finding LK-D07) — a thin layer
      * on top of the driver this class already carries: pk(), timestampTz(),
      * blob(), bool(), json(), text(). See {@see SchemaTypes}.
