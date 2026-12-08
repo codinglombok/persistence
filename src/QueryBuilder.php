@@ -156,7 +156,7 @@ final class QueryBuilder
 
     /**
      * WHERE column IS NULL — finding #46, surfaced by the first consumer
-     * app (SIGAP-MP): soft-delete filtering needs IS NULL, and no bound
+     * app (first consumer port): soft-delete filtering needs IS NULL, and no bound
      * parameter can say it (`= NULL` is always false in SQL). A dedicated
      * method instead of admitting 'is' into where()'s operator list,
      * because where() promises "the value is a bound parameter" and an
