@@ -174,7 +174,14 @@ final class SchemaBuilder
     public function dropTable(string $table): void
     {
         Identifier::validate($table);
-        $this->pdo->exec('DROP TABLE IF EXISTS ' . $this->grammar->quoteIdentifier($table));
+        // Same two seams as createTable()/addColumn() — identifier validated
+        // above, statement assembled with sprintf and passed through
+        // TrustedDdl::mark() (DROP is in the verb list). v2.6.1: the bare
+        // concatenation form was behavior-identical but violated the file's
+        // own audit convention, so `audit:sql packages` flagged it and the
+        // framework's CI gate stayed red.
+        $sql = sprintf('DROP TABLE IF EXISTS %s', $this->grammar->quoteIdentifier($table));
+        $this->pdo->exec(TrustedDdl::mark($sql));
     }
 
     public function addColumn(string $table, string $column, string $definition): void
