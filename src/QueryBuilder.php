@@ -344,12 +344,31 @@ final class QueryBuilder
 
     /**
      * @param array<string, mixed> $data
-     * @return string last insert id
+     * @param string|null $returning finding LK-D08: on pgsql, name a column
+     *        to get back via RETURNING (the reliable way to read a
+     *        `SMALLSERIAL`/generated id — `PDO::lastInsertId()` on pgsql
+     *        needs a sequence name and silently returns '' otherwise). On
+     *        any other driver passing $returning is an ERROR, not a silent
+     *        ignore: a caller asking for a returned id on sqlite/mysql
+     *        would otherwise receive lastInsertId() while believing they
+     *        got the requested column.
+     * @return string the value of the returned column (pgsql + $returning)
+     *         or lastInsertId()
      */
-    public function insert(array $data): string
+    public function insert(array $data, ?string $returning = null): string
     {
         if ($data === []) {
             throw new QueryException('insert() requires at least one column.');
+        }
+
+        $driver = strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
+
+        if ($returning !== null && $driver !== 'pgsql') {
+            throw new QueryException(sprintf(
+                'insert(returning: ...) is supported on pgsql only (RETURNING clause); driver here is "%s". ' .
+                'On sqlite/mysql use lastInsertId() — insert() already returns it.',
+                $driver
+            ));
         }
 
         $columns = array_map(fn (string $c) => $this->grammar->quoteIdentifier($c), array_keys($data));
@@ -362,10 +381,89 @@ final class QueryBuilder
             $placeholders
         );
 
+        if ($returning !== null) {
+            $sql .= ' RETURNING ' . $this->grammar->quoteIdentifier($returning);
+        }
+
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute(array_values($data));
 
+        if ($returning !== null) {
+            $value = $stmt->fetchColumn();
+
+            return $value === false ? '' : (string) $value;
+        }
+
         return $this->pdo->lastInsertId();
+    }
+
+    /**
+     * Insert rows that would violate a UNIQUE/PK constraint are SKIPPED
+     * instead of throwing (finding LK-D05) — the idempotent-seeder verb.
+     * Before this existed, every idempotent seeder wrapped each insert in a
+     * try/catch around the UNIQUE violation, one hand-rolled variant per
+     * seeder.
+     *
+     * The ignore clause is DRIVER-specific (detected from the PDO, not
+     * assumed): sqlite `INSERT OR IGNORE`, pgsql `ON CONFLICT DO NOTHING`,
+     * mysql `INSERT IGNORE`. Values stay bound parameters, as everywhere
+     * else in this class. Returns the number of rows actually inserted
+     * (0 = all rows were duplicates).
+     *
+     * @param array<string, mixed> $data
+     */
+    public function insertOrIgnore(array $data): int
+    {
+        if ($data === []) {
+            throw new QueryException('insertOrIgnore() requires at least one column.');
+        }
+
+        $driver = strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
+
+        // Public static so the per-driver shapes are PINNED by tests without
+        // needing a live server for each driver (LK-D05).
+        ['prefix' => $prefix, 'suffix' => $suffix] = self::insertIgnoreClauses($driver);
+
+        $columns = array_map(fn (string $c) => $this->grammar->quoteIdentifier($c), array_keys($data));
+        $placeholders = implode(', ', array_fill(0, count($data), '?'));
+
+        $sql = sprintf(
+            '%s %s (%s) VALUES (%s)',
+            $prefix,
+            $this->grammar->quoteIdentifier($this->table),
+            implode(', ', $columns),
+            $placeholders
+        );
+
+        if ($suffix !== null) {
+            $sql .= ' ' . $suffix;
+        }
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute(array_values($data));
+
+        return $stmt->rowCount();
+    }
+
+    /**
+     * The per-driver ignore-clause shapes, exposed for tests (LK-D05): no
+     * live MySQL/PostgreSQL server is required to pin them. Unknown drivers
+     * are a LOUD error, never a plain INSERT.
+     *
+     * @return array{prefix: string, suffix: string|null}
+     */
+    public static function insertIgnoreClauses(string $driver): array
+    {
+        return match (strtolower($driver)) {
+            'sqlite', 'sqlite2', 'sqlite3' => ['prefix' => 'INSERT OR IGNORE INTO', 'suffix' => null],
+            'pgsql', 'postgres', 'postgresql' => ['prefix' => 'INSERT INTO', 'suffix' => 'ON CONFLICT DO NOTHING'],
+            'mysql', 'mariadb' => ['prefix' => 'INSERT IGNORE INTO', 'suffix' => null],
+            default => throw new QueryException(sprintf(
+                'insertOrIgnore() has no ignore clause for driver "%s" — extend it with that driver\'s ' .
+                'conflict clause rather than falling back to a plain INSERT (silence would be the bug).',
+                $driver
+            )),
+        };
     }
 
     /**

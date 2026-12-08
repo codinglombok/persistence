@@ -26,4 +26,15 @@ namespace LombokClarion\Persistence;
 interface Seeder
 {
     public function seed(SeedContext $context): void;
+
+    /**
+     * One-line human description of WHAT this seeder inserts — printed by
+     * `seed --help` next to the class name (finding D15: the manifest is a
+     * hand-written list in bootstrap/seeders.php, and nothing told a new
+     * developer which seeders exist, what they write, or that a plain `seed`
+     * is deterministic via defaultSeed). STATIC on purpose: listing seeders
+     * must not require a connection, a container, or instantiation — the
+     * help text comes straight from the class.
+     */
+    public static function description(): string;
 }
