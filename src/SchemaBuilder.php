@@ -133,7 +133,14 @@ final class SchemaBuilder
     public function dropTable(string $table): void
     {
         Identifier::validate($table);
-        $this->pdo->exec('DROP TABLE IF EXISTS ' . $this->grammar->quoteIdentifier($table));
+        // Same two seams as every sibling DDL method: the identifier is
+        // validated, and the assembled statement goes through TrustedDdl::mark()
+        // so the raw-SQL audit (NoRawSqlValuesRule) sees a sanctioned source.
+        // This used to inline-concatenate onto exec() directly — the grammar
+        // swap from Identifier::quote() to quoteIdentifier() silently lost the
+        // sanctioned source and audit:sql started failing CI.
+        $sql = sprintf('DROP TABLE IF EXISTS %s', $this->grammar->quoteIdentifier($table));
+        $this->pdo->exec(TrustedDdl::mark($sql));
     }
 
     public function addColumn(string $table, string $column, string $definition): void
