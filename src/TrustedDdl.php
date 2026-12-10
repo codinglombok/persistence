@@ -67,7 +67,9 @@ final class TrustedDdl
                 'TrustedDdl::mark() accepts DDL only (%s), got "%s...". This hatch exists so '
                 . 'schema statements — which cannot use bound parameters for identifiers — pass '
                 . 'static analysis. It is deliberately not usable for queries carrying values: '
-                . 'use a bound parameter, QueryBuilder, or RawExpression for those.',
+                . 'use a bound parameter, QueryBuilder, or RawExpression for those. For a DATA '
+                . 'migration from migration code (INSERT/UPDATE/DELETE backfill), use '
+                . 'SchemaBuilder::statement($sql, $bindings) — placeholders required, no marker needed (LK-D12).',
                 implode('/', self::DDL_VERBS),
                 substr(ltrim($sql), 0, 40)
             ));

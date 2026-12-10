@@ -17,13 +17,22 @@ use PDO;
  * update()/delete() require at least one where() clause: an accidental
  * full-table mutation is a bug class this builder makes structurally
  * harder to hit, not just something the docs warn against.
+ *
+ * LK-D11 (ERP Fase 3): join projections need a FROM alias ("worker_attendance
+ * wa") and aliased result columns ("wa.id AS id"). Both get explicit slots —
+ * `new QueryBuilder($pdo, 'worker_attendance', alias: 'wa')` and
+ * selectAs(['wa.id' => 'id']) — so a bare table/column name keeps failing
+ * Identifier::validate (an identifier is one word; "worker_attendance wa" is
+ * still a rejected table name, and "wa.id AS id" is still not a column).
+ * Without distinct result aliases PDO::FETCH_ASSOC collapses same-named
+ * join columns ("id" from every joined table) to the last one.
  */
 final class QueryBuilder
 {
     private array $wheres = [];
     private array $bindings = [];
     private array $selectColumns = ['*'];
-    /** @var list<array{type: string, table: string, on: string, onBindings: list<mixed>}> */
+    /** @var list<array{type: string, table: string, alias: ?string, on: string, onBindings: list<mixed>}> */
     private array $joins = [];
     private ?string $orderColumn = null;
     private string $orderDirection = 'ASC';
@@ -36,6 +45,9 @@ final class QueryBuilder
 
     private readonly Grammar $grammar;
 
+    /** LK-D11: FROM alias for join projections ("worker_attendance" AS "wa"). */
+    private readonly ?string $alias;
+
     /**
      * $grammar defaults to ANSI — double-quoted identifiers, which is what
      * every call site got before Stage 10 and what pgsql and sqlite want.
@@ -43,14 +55,22 @@ final class QueryBuilder
      * one matching the connection's driver) is the only thing that changes
      * the generated SQL. Nothing about VALUES changes: they were bound
      * parameters before this seam existed and they still are.
+     *
+     * $alias names the FROM table for join projections (LK-D11): the table
+     * itself stays a single validated identifier — "worker_attendance wa"
+     * in $table is still rejected — and the alias is validated the same way.
+     * It only affects SELECT's FROM clause; insert/update/delete keep the
+     * bare table name.
      */
     public function __construct(
         private readonly PDO $pdo,
         private readonly string $table,
         ?Grammar $grammar = null,
+        ?string $alias = null,
     ) {
         $this->grammar = $grammar ?? new AnsiGrammar();
         Identifier::validate($table);
+        $this->alias = $alias !== null && $alias !== '' ? Identifier::validate($alias) : null;
     }
 
     public function grammar(): Grammar
@@ -78,6 +98,30 @@ final class QueryBuilder
             fn (string $c) => $c === '*' ? '*' : $this->qualifyColumn($c),
             $columns ?: ['*']
         );
+        return $clone;
+    }
+
+    /**
+     * LK-D11 (ERP Fase 3): aliased projection for join reads —
+     * `selectAs(['wa.id' => 'id', 'w.full_name' => 'worker_name'])` renders
+     * `"wa"."id" AS "id"`. Keys go through the same qualifyColumn() path as
+     * every other column reference (a qualified "wa.id AS id" passed to
+     * select() would quote the whole string as ONE identifier — that is the
+     * trap this method exists to close). Values are result column names and
+     * must be plain identifiers, validated and quoted, never spliced raw.
+     * Replaces the projection like select() does; list every column you want.
+     */
+    public function selectAs(array $columns): self
+    {
+        if ($columns === []) {
+            throw new QueryException('selectAs() requires at least one "ref" => "alias" entry.');
+        }
+        $clone = clone $this;
+        $clone->selectColumns = [];
+        foreach ($columns as $ref => $alias) {
+            $clone->selectColumns[] = $this->qualifyColumn((string) $ref)
+                . ' AS ' . $this->grammar->quoteIdentifier(Identifier::validate($alias));
+        }
         return $clone;
     }
 
@@ -112,7 +156,7 @@ final class QueryBuilder
 
     /**
      * WHERE column IS NULL — finding #46, surfaced by the first consumer
-     * app (SIGAP-MP): soft-delete filtering needs IS NULL, and no bound
+     * app (first consumer port): soft-delete filtering needs IS NULL, and no bound
      * parameter can say it (`= NULL` is always false in SQL). A dedicated
      * method instead of admitting 'is' into where()'s operator list,
      * because where() promises "the value is a bound parameter" and an
@@ -146,20 +190,27 @@ final class QueryBuilder
     /**
      * @param string $onLeft  "table.column" or just "column"
      * @param string $onRight "table.column" or just "column"
+     * @param string $alias   optional join alias (LK-D11): the rendered ON
+     *                        refs may then use it ("w.id"); qualifyColumn()
+     *                        quotes each dot-separated part separately, so
+     *                        alias-prefixed refs are exact, never guessed
      */
-    public function join(string $table, string $onLeft, string $operator, string $onRight): self
+    public function join(string $table, string $onLeft, string $operator, string $onRight, ?string $alias = null): self
     {
-        return $this->addJoin('INNER', $table, $onLeft, $operator, $onRight);
+        return $this->addJoin('INNER', $table, $onLeft, $operator, $onRight, $alias);
     }
 
-    public function leftJoin(string $table, string $onLeft, string $operator, string $onRight): self
+    public function leftJoin(string $table, string $onLeft, string $operator, string $onRight, ?string $alias = null): self
     {
-        return $this->addJoin('LEFT', $table, $onLeft, $operator, $onRight);
+        return $this->addJoin('LEFT', $table, $onLeft, $operator, $onRight, $alias);
     }
 
-    private function addJoin(string $type, string $table, string $onLeft, string $operator, string $onRight): self
+    private function addJoin(string $type, string $table, string $onLeft, string $operator, string $onRight, ?string $alias = null): self
     {
         Identifier::validate($table);
+        if ($alias !== null && $alias !== '') {
+            Identifier::validate($alias);
+        }
         $allowed = ['=', '!=', '<', '>', '<=', '>='];
         if (!in_array($operator, $allowed, true)) {
             throw new QueryException("Unsupported join operator \"$operator\".");
@@ -169,6 +220,7 @@ final class QueryBuilder
         $clone->joins[] = [
             'type' => $type,
             'table' => $table,
+            'alias' => $alias !== null && $alias !== '' ? $alias : null,
             'on' => $this->qualifyColumn($onLeft) . " $operator " . $this->qualifyColumn($onRight),
             'onBindings' => [],
         ];
@@ -535,10 +587,17 @@ final class QueryBuilder
         } else {
             $columns = $countOnly ? 'COUNT(*)' : implode(', ', $this->selectColumns);
         }
-        $sql = sprintf('SELECT %s FROM %s', $columns, $this->grammar->quoteIdentifier($this->table));
+        // LK-D11: the FROM alias is a read-projection concern — insert/
+        // update/delete (and their quoteIdentifier($this->table) sites)
+        // intentionally keep the bare table name.
+        $from = $this->grammar->quoteIdentifier($this->table)
+            . ($this->alias !== null ? ' AS ' . $this->grammar->quoteIdentifier($this->alias) : '');
+        $sql = sprintf('SELECT %s FROM %s', $columns, $from);
 
         foreach ($this->joins as $join) {
-            $sql .= sprintf(' %s JOIN %s ON %s', $join['type'], $this->grammar->quoteIdentifier($join['table']), $join['on']);
+            $joinTable = $this->grammar->quoteIdentifier($join['table'])
+                . ($join['alias'] !== null ? ' AS ' . $this->grammar->quoteIdentifier($join['alias']) : '');
+            $sql .= sprintf(' %s JOIN %s ON %s', $join['type'], $joinTable, $join['on']);
         }
 
         $allBindings = $this->bindings;
